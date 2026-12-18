@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Receive drafts from the Android app and write the Wayland clipboard."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess as sp
+import sys
+
+ROOT = Path(__file__).resolve().parent
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "phone-dictate/config.json"
+
+
+def copy(text):
+    if not isinstance(text, str) or not text.strip() or len(text) > 32000:
+        return False
+    try:
+        return sp.run(["wl-copy", "--type", "text/plain;charset=utf-8"],
+                      input=text.encode("utf-8"), timeout=6, start_new_session=True).returncode == 0
+    except (OSError, sp.TimeoutExpired):
+        return False
+
+
+def command(opts, apk_size):
+    if not opts.s5:
+        return [sys.executable, "-u", str(ROOT / "bridge.py"), opts.serial, str(apk_size)], b""
+    if not CONFIG.is_file():
+        raise RuntimeError(f"请先设置 S5 的 SSH 命令和远程 Python 路径：{CONFIG}")
+    cfg = json.loads(CONFIG.read_text())
+    script = (ROOT / "bridge.py").read_bytes()
+    py = cfg.get("python", "python")
+    # The remote command must work under Windows cmd.exe as well as a POSIX shell.
+    launch = f'"{py}" -u -c "import sys;exec(sys.stdin.buffer.read({len(script)}))"'
+    if " " not in py:
+        launch = launch.replace(f'"{py}"', py, 1)
+    return [*cfg["ssh"], launch, opts.serial or "-", str(apk_size)], script
+
+
+def main():
+    parser = argparse.ArgumentParser(description="轻述 · 手机输入，复制到电脑剪贴板")
+    parser.add_argument("--s5", action="store_true", help="使用 S5 的 ADB")
+    parser.add_argument("--serial", default="", help="指定设备序列号，默认仅匹配 Pixel 2 XL")
+    parser.add_argument("--install", action="store_true", help="仅安装或更新轻述 APK")
+    opts = parser.parse_args()
+    if opts.serial and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]*", opts.serial):
+        parser.error("无效的 ADB 序列号")
+    if not opts.install and not shutil.which("wl-copy"):
+        parser.error("需要安装 wl-clipboard")
+    apk = (ROOT / "build/phone-dictate.apk").read_bytes() if opts.install else b""
+    cmd, bootstrap = command(opts, len(apk))
+    print("正在连接" + (" S5" if opts.s5 else "本机") + " 的 ADB…", flush=True)
+    proc = sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, start_new_session=True)
+    try:
+        proc.stdin.write(bootstrap + apk)
+        proc.stdin.flush()
+        while True:
+            line = proc.stdout.readline(300000)
+            if not line:
+                raise RuntimeError("连接已断开，请检查手机和 ADB")
+            event = json.loads(line)
+            if event.get("installed"):
+                print("轻述安装完成")
+                return
+            if event.get("ready"):
+                print("已连接 · 解锁手机后长按输入法空格说话 · Ctrl+C 退出", flush=True)
+                continue
+            ok = copy(event["text"])
+            proc.stdin.write((json.dumps({"id": int(event["id"]), "ok": ok}) + "\n").encode())
+            proc.stdin.flush()
+            print(f"已复制 {len(event['text'])} 字" if ok else "复制失败，请在手机上重试", flush=True)
+    finally:
+        try:
+            proc.stdin.close()
+            proc.wait(timeout=2)
+        except (sp.TimeoutExpired, OSError):
+            proc.terminate()
+            proc.wait()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\n已断开")
+    except (KeyError, ValueError, RuntimeError, OSError) as error:
+        sys.exit(f"轻述：{error}")
