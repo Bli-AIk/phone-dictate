@@ -113,6 +113,7 @@ def main():
     apk = (ROOT / "build/phone-dictate.apk").read_bytes() if opts.install else b""
     cmd, bootstrap = command(opts, len(apk))
     print("正在连接" + (" S5" if opts.s5 else "本机") + " 的 ADB…", flush=True)
+    fast = None
     proc = sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, start_new_session=True)
     try:
         proc.stdin.write(bootstrap + apk)
@@ -126,6 +127,9 @@ def main():
                 print("轻述安装完成")
                 return
             if event.get("ready"):
+                if not opts.serial:
+                    import talk_fast
+                    fast = talk_fast.start(opts.s5)
                 print("已连接 · 解锁手机后长按输入法空格说话 · Ctrl+C 退出", flush=True)
                 continue
             ok, message = deliver(event)
@@ -134,6 +138,9 @@ def main():
             proc.stdin.flush()
             print(message, flush=True)
     finally:
+        if fast:
+            fast[0].set()
+            fast[1].join(timeout=4)
         try:
             proc.stdin.close()
             proc.wait(timeout=2)

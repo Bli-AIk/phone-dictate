@@ -1,0 +1,15 @@
+#!/bin/sh
+# Low latency launcher for the S5 Hyprland binding. Only one command per press.
+set -eu
+sock="$XDG_RUNTIME_DIR/phone-talk-fast-s5.sock"
+if [ -S "$sock" ] && command -v socat >/dev/null; then
+    if [ "${1:-}" = --check ]; then
+        printf C | socat - "UNIX-CONNECT:$sock"
+    elif [ "$#" -eq 0 ]; then
+        printf T | socat -u - "UNIX-CONNECT:$sock" || notify-send '轻述' '连接中断，请重新连接'
+    else
+        exit 2
+    fi
+else
+    exec phone-talk --s5 "$@"
+fi

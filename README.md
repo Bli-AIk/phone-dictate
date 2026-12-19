@@ -102,10 +102,16 @@ phone-talk --s5             # 同一命令交替按下 / 松开空格键
 phone-talk                  # 手机接本机 USB
 ```
 
-本功能仅针对 Pixel 2 XL 竖屏 1440×2880、560 dpi 的豆包键盘布局。通过 ADB 模拟按住坐标 (710, 2600)，约 90 秒自动松开。更改键盘高度、悬浮模式、单手布局或导航栏后，坐标可能不匹配。快捷键控制的是豆包输入法，识别与发送由手机处理，命令本身不接收音频。桌面提示需要 notify-send。Hyprland Lua 绑定示例（请替换成自己键盘的截图键码）：
+本功能仅针对 Pixel 2 XL 竖屏 1440×2880、560 dpi 的豆包键盘布局。快速模式通过 ADB 点击豆包的「点击说话」和「轻触结束」。普通模式通过 ADB 按住空格，约 90 秒自动松开。更改键盘高度、悬浮模式、单手布局或导航栏后，坐标可能不匹配。快捷键控制的是豆包输入法，识别与发送由手机处理，命令本身不接收音频。桌面提示需要 notify-send。
+
+### S5 低延迟快捷键
+
+使用与轻述 APK 相同的 JDK 和 Android SDK，运行 `./build-talk.sh`，安装 `socat`，将 `phone-talk-key` 链接到 PATH 后重新启动 `phone-dictate --s5`。连接时会自动预热 SSH、ADB 和手机触控助手。助手只在 ADB shell 中运行，不安装 APK。它针对 Android 11 Pixel 2 XL，通过系统窗口信息检查轻述前台状态、豆包键盘归属和位置，通过 AppOps 确认收音状态。它不读取录音内容。其他 Android 版本可能无法使用该助手，移走 build/talk.jar 并重启连接即可禁用。
+
+运行 `phone-talk --s5 --check` 检查是否显示「快速通道」。快捷键仍为按一次开始、再按一次结束，等待约 89 秒会尝试自动结束。切走应用或改变键盘布局后，请直接在手机上确认录音已结束。未构建助手时继续使用原来的长按方式。Hyprland Lua 绑定示例（请替换成自己键盘的截图键码）：
 
 ```lua
-hl.bind("SUPER + ALT + code:135", hl.dsp.exec_cmd("~/.local/bin/phone-talk --s5"))
+hl.bind("SUPER + ALT + code:135", hl.dsp.exec_cmd("~/.local/bin/phone-talk-key"))
 ```
 
 ## 从源码安装
@@ -120,7 +126,7 @@ cd phone-dictate
 export ANDROID_HOME="$HOME/Android/Sdk"
 ./build.sh
 mkdir -p "$HOME/.local/bin"
-for tool in phone-dictate phone-talk ai-capture phone-mic phone-record; do
+for tool in phone-dictate phone-talk phone-talk-key ai-capture phone-mic phone-record; do
   ln -s "$PWD/$tool" "$HOME/.local/bin/$tool"
 done
 ./phone-dictate --install            # 仅安装，不启动同步

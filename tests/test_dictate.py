@@ -48,7 +48,7 @@ class DictateTests(unittest.TestCase):
             srv.listen()
             srv.settimeout(6)
             dest = Path(d,"clipboard")
-            env = dict(os.environ, XDG_CONFIG_HOME=d, PATH=d+":"+os.environ["PATH"],
+            env = dict(os.environ, XDG_RUNTIME_DIR="", XDG_CONFIG_HOME=d, PATH=d+":"+os.environ["PATH"],
                        ANDROID_ADB_SERVER_PORT=str(srv.getsockname()[1]),
                        ANDROID_ADB_SERVER_ADDRESS="127.0.0.1", OUTPUT=str(dest))
             args = [ROOT / "phone-dictate"] + (["--s5"] if remote else [])

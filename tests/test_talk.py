@@ -53,3 +53,25 @@ esac
                 finally:
                     if first.poll() is None:
                         first.kill()
+
+    def test_warm_channel(self):
+        import socket
+        import shutil
+        if not shutil.which("socat"):
+            self.skipTest("socat not installed")
+        with socket.socket(socket.AF_UNIX) as service:
+            service.bind(str(self.base/"phone-talk-fast-s5.sock"))
+            service.listen(1)
+            service.settimeout(3)
+            for key, cmd in [(True,b"C"),(True,b"T"),(False,b"C"),(False,b"T")]:
+                args = [CLI.with_name("phone-talk-key")] if key else [CLI,"--s5"]
+                if cmd == b"C":
+                    args.append("--check")
+                with sp.Popen(args,env=self.env,stdout=sp.PIPE) as proc:
+                    conn,_=service.accept()
+                    with conn:
+                        self.assertEqual(conn.recv(1),cmd)
+                        if not key or cmd==b"C":
+                            conn.sendall(b"ready" if cmd==b"C" else b"started")
+                    proc.communicate(timeout=4)
+                    self.assertEqual(proc.returncode,0)

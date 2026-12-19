@@ -66,6 +66,21 @@ def main():
     parser.add_argument("--s5",action="store_true",help="使用 S5 的 ADB")
     parser.add_argument("--check",action="store_true",help="仅检查轻述和键盘，不触发语音")
     opts = parser.parse_args()
+    from talk_fast import address as fast_path
+    with socket.socket(socket.AF_UNIX) as fast:
+        fast.settimeout(5)
+        try:
+            fast.connect(str(fast_path(opts.s5)))
+        except (FileNotFoundError, ConnectionRefusedError):
+            pass
+        else:
+            fast.sendall(b"C" if opts.check else b"T")
+            status=fast.recv(64).decode()
+            if opts.check and status in ("ready","listening"):
+                print("轻述连接和豆包键盘已就绪 · 快速通道",status)
+            elif status not in ("started","stopped"):
+                raise RuntimeError(ERRORS.get(status,"未确认，请查看手机"))
+            return
     address = os.path.join(os.environ["XDG_RUNTIME_DIR"],"phone-talk-s5.sock" if opts.s5 else "phone-talk.sock")
     with socket.socket(socket.AF_UNIX) as listener:
         if opts.check:
