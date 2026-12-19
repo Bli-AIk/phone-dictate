@@ -36,7 +36,7 @@ if not os.getenv('DISCONNECT'):
     time.sleep(20)
 """)
         self.stub("agy", """import sys,os,pathlib
-assert 'gemini-4-hydrogen-medium' in sys.argv
+assert 'gemini-helium-low' in sys.argv
 assert pathlib.Path('chunk.wav').is_file()
 pathlib.Path(os.environ['TESTDIR'],'ran').touch()
 if os.getenv('FAIL'):
@@ -110,6 +110,8 @@ print('[{"start":0.1,"end":0.2,"text":"测试，"},{"start":0.3,"end":0.4,"text"
     def test_upgrade_requires_explicit_flag(self):
         root = self.capture("--after")
         audio = root/"audio"
+        # Existing structured output must never be uploaded again just because TXT is absent.
+        (audio/"0002.txt").unlink()
         (audio/"0001.segments.json").unlink()
         (audio/"0001.txt").write_text("旧版原文")
         (self.home/"ran").unlink()

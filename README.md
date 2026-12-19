@@ -147,7 +147,7 @@ done
 
 ### 低算力电脑的设计约定
 
-录制时要给日常工作留出算力。每个音频片段由 **Gemini Hydrogen 在同一次请求中完成听写、按标点分句、标注每个短句的起止时间**。电脑只负责采集、存储、调用 CLI、校验返回格式、换算相对时间和排列文档。不要增加本地语音识别、停顿检测、断句、音频对齐或离线分析兜底。详见[项目维护约定](AGENTS.md)。
+录制时要给日常工作留出算力。每个音频片段由 **Gemini Helium 在同一次请求中完成听写、按标点分句、标注每个短句的起止时间**。电脑只负责采集、存储、调用 CLI、校验返回格式、换算相对时间和排列文档。不要增加本地语音识别、停顿检测、断句、音频对齐或离线分析兜底。详见[项目维护约定](AGENTS.md)。
 
 新录音与补转共用同一条提示词。Gemini 直接返回纯 JSON 数组，每项包含 `start`、`end`（相对该音频片段的秒数）和 `text`。不使用 XML 标签或 Markdown 代码块。静音返回 `[]`，无法读取音频则返回 `{"error":"audio_unavailable"}` 并触发重试。
 
@@ -155,7 +155,7 @@ done
 
 ### 环境
 
-需要 Linux、Python 3.10+、PulseAudio 或 PipeWire 的 `pactl` 和 `parec`，以及已登录的 Antigravity CLI。通过 `agy models` 确认账号可使用 `gemini-4-hydrogen-medium`。没有 Hyprland 时仍可录音和收集截图。
+需要 Linux、Python 3.10+、PulseAudio 或 PipeWire 的 `pactl` 和 `parec`，以及已登录的 Antigravity CLI。通过 `agy models` 确认账号可使用 `gemini-helium-low`。没有 Hyprland 时仍可录音和收集截图。
 
 在 Hyprland 上边操作边口述，使用原来的截图键。完成后直接粘贴剪贴板中的工程目录给 AI，让它从 INDEX.md 开始读。工程可以整体移动，图片和录音使用相对路径。
 
@@ -183,7 +183,7 @@ ai-capture --retry "$project" --segment-legacy  # 将旧版整段录音重新发
 - 用 `export AI_CAPTURE_ON_FINISH=copy` 设置默认动作，支持 `copy`、`print`、`open`。命令行 `--on-finish` 优先。补转默认只打印，可单独传参。录音异常退出时只打印。
 - Ctrl+D 在录制或等待时取消本次操作，停止采集，终止本次本地 agy 调用并跳过队列，不再为尾段发起转写。已提交的请求可能在云端继续处理。取消时退出码为 130，目录位置只显示在终端提示里，不覆盖剪贴板。已保存的录音、截图和转写仍留在本地，工程标为「已取消」。若要恢复，请显式使用 `ai-capture --retry "$project"`。单独运行补转时按 Ctrl+D 只取消补转。
 - 等待时再按一次 Ctrl+C 可中止剩余转写，按终端提示补转。未满一段的尾音同样保存。强制杀进程可能丢失尚未写盘的尾段。
-- 默认按 60 秒分段，逐段通过 agy -p 调用 Gemini Hydrogen Medium。每次在独立临时目录中只放该段录音，截图不随转写发送。音频会交给云端服务，可能使用账户额度，并受 agy 的会话留存设置影响。
+- 默认按 60 秒分段，逐段通过 agy -p 调用 Gemini Helium Low。每次在独立临时目录中只放该段录音，截图不随转写发送。音频会交给云端服务，可能使用账户额度，并受 agy 的会话留存设置影响。
 - 录音和截图留在本地工程中。默认父目录为 `$HOME/Documents/AI-Captures`，可用 `--output` 更改。正常完成时标准输出为工程路径，进度走标准错误。截图时间为文件保存时刻。
 - 普通补转保留已有的旧版整段转写。显式使用 `--segment-legacy` 会把尚无分句结果的录音发给云端，成功后原文本保留为 `*.original.txt`。已有分句结果不会重复上传。
 - `session.json` 是采集事件清单，生成时间轴时按录音起点加上模型返回的相对秒数。每段的 `*.segments.json` 是短句原始结果，`*.txt` 是方便复制的纯文本。需要校对时修改分句 JSON 的 text 字段，再执行普通补转刷新时间轴。
