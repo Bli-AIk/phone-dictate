@@ -73,6 +73,14 @@ done
 
 ## 录制 AI 任务
 
+### 低算力电脑的设计约定
+
+录制时要给日常工作留出算力。每个音频片段由 **Gemini Hydrogen 在同一次请求中完成听写、按标点分句、标注每个短句的起止时间**。电脑只负责采集、存储、调用 CLI、校验返回格式、换算相对时间和排列文档。不要增加本地语音识别、停顿检测、断句、音频对齐或离线分析兜底。详见[项目维护约定](AGENTS.md)。
+
+默认 60 秒是发送音频的间隔。时间轴中的短句各占一段，按 Gemini 返回的起点与截图、窗口事件交错排列。模型标注的时间可能有误差。结果无效时自动重试一次，仍失败则保留录音并显示补转命令。
+
+### 环境
+
 需要 Linux、Python 3.10+、PulseAudio 或 PipeWire 的 `pactl` 和 `parec`，以及已登录的 Antigravity CLI。通过 `agy models` 确认账号可使用 `gemini-4-hydrogen-medium`。没有 Hyprland 时仍可录音和收集截图。
 
 在 Hyprland 上边操作边口述，使用原来的截图键。完成后把终端最后一行的目录交给 AI，让它从 INDEX.md 开始读。工程可以整体移动，图片和录音使用相对路径。
@@ -85,7 +93,8 @@ ai-capture --usb               # 无现成 phone_mic 时使用本机 USB
 ai-capture --source NAME       # 指定 pactl list short sources 中的音源
 ai-capture --interval 30       # 改为每 30 秒分段
 ai-capture --after             # 录完才开始转写，仍然分段
-ai-capture --retry "$project"  # 补转自己的工程中没有文本的录音
+ai-capture --retry "$project"  # 只补转缺失文本的录音
+ai-capture --retry "$project" --segment-legacy  # 将旧版整段录音重新发给 Gemini 分句
 ```
 
 - 使用手机时先解锁，避免同时打开输入法语音。等终端显示录制中后再说话。工具不会调音量，也不会停止原本就在运行的 phone_mic。
@@ -93,8 +102,9 @@ ai-capture --retry "$project"  # 补转自己的工程中没有文本的录音
 - 在录制终端按回车打标记，也可先写备注再回车。记录前台应用类名和工作区切换，不记录窗口正文、键盘输入或点击位置。
 - Ctrl+C 停止录音并等待转写。等待时再按一次可中止剩余转写，按终端提示补转。未满一段的尾音同样保存。强制杀进程可能丢失尚未写盘的尾段。
 - 默认按 60 秒分段，逐段通过 agy -p 调用 Gemini Hydrogen Medium。每次在独立临时目录中只放该段录音，截图不随转写发送。音频会交给云端服务，可能使用账户额度，并受 agy 的会话留存设置影响。
-- 录音和截图留在本地工程中。默认父目录为 $HOME/Documents/AI-Captures，可用 --output 更改。标准输出为工程路径，进度走标准错误。时间轴中的口述时间精度为分段级，截图时间为文件保存时刻。
-- session.json 是事件清单，TIMELINE.md 和 INDEX.md 会自动重建。需要纠正听写时修改 audio 下相应的 txt，再运行补转刷新时间轴。只有缺少 txt 的片段才会重新转写。
+- 录音和截图留在本地工程中。默认父目录为 $HOME/Documents/AI-Captures，可用 --output 更改。标准输出为工程路径，进度走标准错误。截图时间为文件保存时刻。
+- 普通补转保留已有的旧版整段转写。显式使用 `--segment-legacy` 会把尚无分句结果的录音发给云端，成功后原文本保留为 `*.original.txt`。已有分句结果不会重复上传。
+- `session.json` 是采集事件清单，生成时间轴时按录音起点加上模型返回的相对秒数。每段的 `*.segments.json` 是短句原始结果，`*.txt` 是方便复制的纯文本。需要校对时修改分句 JSON 的 text 字段，再执行普通补转刷新时间轴。
 
 ### 工程结构
 
@@ -102,7 +112,7 @@ ai-capture --retry "$project"  # 补转自己的工程中没有文本的录音
 INDEX.md         AI 入口、阅读顺序和缺失片段统计
 TIMELINE.md      口述、截图、应用与工作区变化、手动标记
 session.json     事件时间、原始位置和工程内相对路径
-audio/           每段的 WAV 和 TXT，失败时保留 ERR
+audio/           每段的 WAV、TXT 和分句 JSON，失败时保留 ERR
 screenshots/     原截图的副本
 ```
 

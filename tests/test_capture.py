@@ -30,7 +30,8 @@ assert pathlib.Path('chunk.wav').is_file()
 pathlib.Path(os.environ['TESTDIR'],'ran').touch()
 if os.getenv('FAIL'):
     sys.exit(1)
-print('<transcript>测试</transcript>')
+assert "每遇一个逗号" in sys.argv[-1]
+print('<transcript>[{"start":0.1,"end":0.2,"text":"测试，"},{"start":0.3,"end":0.4,"text":"好。"}]</transcript>')
 """)
 
     def stub(self, name, body):
@@ -70,7 +71,7 @@ print('<transcript>测试</transcript>')
 
     def test_after(self):
         root=self.capture("--after")
-        self.assertEqual((root/"TIMELINE.md").read_text().count("> 测试"),2)
+        self.assertEqual((root/"TIMELINE.md").read_text().count("· 测试，"),2)
 
     def test_disconnect(self):
         self.env["DISCONNECT"]="1"
@@ -83,4 +84,32 @@ print('<transcript>测试</transcript>')
         self.assertIn("转写失败",(root/"TIMELINE.md").read_text())
         del self.env["FAIL"]
         subprocess.run([CLI,"--retry",root],env=self.env,check=True)
-        self.assertEqual((root/"TIMELINE.md").read_text().count("> 测试"),2)
+        self.assertEqual((root/"TIMELINE.md").read_text().count("· 测试，"),2)
+
+    def test_upgrade_requires_explicit_flag(self):
+        root = self.capture("--after")
+        audio = root/"audio"
+        (audio/"0001.segments.json").unlink()
+        (audio/"0001.txt").write_text("旧版原文")
+        (self.home/"ran").unlink()
+        cmd = [CLI,"--retry",root]
+        subprocess.run(cmd,env=self.env,check=True)
+        self.assertFalse((self.home/"ran").exists())
+        self.assertIn("旧版原文",(root/"TIMELINE.md").read_text())
+        subprocess.run(cmd+["--segment-legacy"],env=self.env,check=True)
+        self.assertEqual((audio/"0001.original.txt").read_text(),"旧版原文")
+        text = (root/"TIMELINE.md").read_text()
+        self.assertIn("00:00:02.100 – 00:00:02.200",text)
+        self.assertEqual(text.count("· 好。"),2)
+
+    def test_invalid_response(self):
+        import runpy
+        parse = runpy.run_path(str(CLI))["parse_segments"]
+        for items in [
+            [{"start":0,"end":2,"text":"好，继续。"}],
+            [{"start":0,"end":3,"text":"越界。"}],
+            [{"start":0,"end":1,"text":"前，"},{"start":0.5,"end":2,"text":"后。"}],
+        ]:
+            with self.assertRaises(ValueError):
+                parse(json.dumps(items),2)
+        self.assertEqual(parse("[]",2),[])
