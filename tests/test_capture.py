@@ -69,9 +69,17 @@ print('<transcript>[{"start":0.1,"end":0.2,"text":"测试，"},{"start":0.3,"end
                 p.kill()
                 p.wait()
 
+    def events(self, root):
+        self.assertFalse((root/"TIMELINE.md").exists())
+        data = json.loads((root/"TIMELINE.json").read_text())
+        self.assertEqual(data["unit"], "seconds")
+        events = data["events"]
+        self.assertEqual(events, sorted(events, key=lambda item: item["t"]))
+        return events
+
     def test_after(self):
         root=self.capture("--after")
-        self.assertEqual((root/"TIMELINE.md").read_text().count("· 测试，"),2)
+        self.assertEqual(sum(e.get("text") == "测试，" for e in self.events(root)),2)
 
     def test_disconnect(self):
         self.env["DISCONNECT"]="1"
@@ -81,10 +89,10 @@ print('<transcript>[{"start":0.1,"end":0.2,"text":"测试，"},{"start":0.3,"end
     def test_recover(self):
         self.env["FAIL"]="1"
         root=self.capture()
-        self.assertIn("转写失败",(root/"TIMELINE.md").read_text())
+        self.assertIn("failed", [e.get("status") for e in self.events(root)])
         del self.env["FAIL"]
         subprocess.run([CLI,"--retry",root],env=self.env,check=True)
-        self.assertEqual((root/"TIMELINE.md").read_text().count("· 测试，"),2)
+        self.assertEqual(sum(e.get("text") == "测试，" for e in self.events(root)),2)
 
     def test_upgrade_requires_explicit_flag(self):
         root = self.capture("--after")
@@ -95,12 +103,13 @@ print('<transcript>[{"start":0.1,"end":0.2,"text":"测试，"},{"start":0.3,"end
         cmd = [CLI,"--retry",root]
         subprocess.run(cmd,env=self.env,check=True)
         self.assertFalse((self.home/"ran").exists())
-        self.assertIn("旧版原文",(root/"TIMELINE.md").read_text())
+        self.assertIn("旧版原文", [e.get("text") for e in self.events(root)])
         subprocess.run(cmd+["--segment-legacy"],env=self.env,check=True)
         self.assertEqual((audio/"0001.original.txt").read_text(),"旧版原文")
-        text = (root/"TIMELINE.md").read_text()
-        self.assertIn("00:00:02.100 – 00:00:02.200",text)
-        self.assertEqual(text.count("· 好。"),2)
+        speech = [e for e in self.events(root) if e["kind"] == "speech"]
+        self.assertEqual([e["text"] for e in speech],["测试，","好。"]*2)
+        self.assertEqual((speech[2]["t"], speech[2]["end"]), (2.1, 2.2))
+        self.assertEqual(speech[2]["audio"], "audio/0002.wav")
 
     def test_invalid_response(self):
         import runpy

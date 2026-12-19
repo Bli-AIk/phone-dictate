@@ -110,10 +110,20 @@ ai-capture --retry "$project" --segment-legacy  # 将旧版整段录音重新发
 
 ```text
 INDEX.md         AI 入口、阅读顺序和缺失片段统计
-TIMELINE.md      口述、截图、应用与工作区变化、手动标记
+TIMELINE.json    按时间排序的短句、截图、应用与工作区变化、手动标记
 session.json     事件时间、原始位置和工程内相对路径
 audio/           每段的 WAV、TXT 和分句 JSON，失败时保留 ERR
 screenshots/     原截图的副本
+```
+
+AI 只需先读 `INDEX.md`，再按 `TIMELINE.json` 的 `events` 顺序处理。字段 `t` 和 `end` 使用相对录制开始的秒数。语音时间由 Gemini 标注，截图时间来自文件。下面是简化的事件示例。
+
+```json
+[
+  {"kind": "speech", "t": 3.5, "end": 4.8, "text": "把这里改一下，", "audio": "audio/0001.wav"},
+  {"kind": "shot", "t": 4.9, "path": "screenshots/0001.png"},
+  {"kind": "speech", "t": 5.2, "end": 6.5, "text": "按钮挪到右边。", "audio": "audio/0001.wav"}
+]
 ```
 
 默认监听 `$HOME/Pictures/Screenshots`。已有截图快捷键只要写入该目录即可。可选的 [Hyprland 截图示例](examples/screenshot.sh) 支持全屏、选区（`-s`）和窗口（`-w`），依赖 hyprshot、grim、slurp、jq、hyprctl、wl-copy 和 notify-send。
