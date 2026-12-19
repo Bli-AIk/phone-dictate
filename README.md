@@ -11,6 +11,53 @@
 
 手机接在另一台电脑上时，可以通过 SSH 使用那台电脑的 ADB，本文将它称为 **S5**。轻述输入面板和录制工具可以独立使用。只做录制无需安装轻述 APK，只做文字输入无需安装 agy。
 
+## 日常速查
+
+### 快捷键
+
+前五项是这套 Hyprland 配置的全局快捷键，截图键对应 `code:135`。安装脚本不会改写你的桌面配置。最后三项在运行 `ai-capture` 的终端中生效。
+
+| 快捷键 | 动作 |
+| --- | --- |
+| 截图键 | 截取当前显示器 |
+| Shift + 截图键 | 选区截图 |
+| Ctrl + 截图键 | 选择窗口截图 |
+| Alt + 截图键 | 切换普通 FLAC 录音，独立于 AI 录制 |
+| **Super + Alt + 截图键** | 豆包语音输入。按一次，等「请说话」提示后开口，再按一次结束 |
+| Enter | 在 AI 录制时间轴添加标记，可先输入备注 |
+| **Ctrl+C** | 完成 AI 录制，等待转写并复制工程目录 |
+| **Ctrl+D** | 取消 AI 录制和剩余转写，保留本地文件，不复制或打开目录 |
+
+**希望取消时完全不上传音频**，请用 `ai-capture --after`，在录制中按 Ctrl+D 取消。普通模式会边录边转，已发出的云端请求无法撤回。
+
+### 命令
+
+| 用途 | 本机 USB | S5 远程 USB |
+| --- | --- | --- |
+| 连接手机输入，保持运行 | `phone-dictate` | `phone-dictate --s5` |
+| 安装或更新已构建的 APK | `phone-dictate --install` | `phone-dictate --s5 --install` |
+| 指定手机 | `phone-dictate --serial SERIAL` | `phone-dictate --s5 --serial SERIAL` |
+| 切换豆包语音输入 | `phone-talk` | `phone-talk --s5` |
+| 检查轻述和键盘，不录音 | `phone-talk --check` | `phone-talk --s5 --check` |
+| 把手机作为虚拟麦克风 | `phone-mic` | `phone-mic --s5` |
+| 指定麦克风手机 | `phone-mic SERIAL` | `phone-mic --s5 SERIAL` |
+| 启动 AI 录制，优先复用现有 phone_mic | `ai-capture --usb` | `ai-capture` |
+
+- **给当前窗口说一句话**。启动一次 `phone-dictate --s5`，保持手机解锁、轻述在前台、豆包键盘可见。开启「自动传送」，在下拉菜单中选「粘贴并回车」或其他模式。聚焦电脑目标窗口后用 Super + Alt + 截图键开始和结束。手机「电脑回车 ↵」可单独发送回车。
+- **交代一整项任务**。手动启动 `ai-capture`，边说边截图。它录制音频、归档主动保存的截图并记录窗口切换，不生成连续屏幕视频。完成后粘贴工程目录给 AI，让它先读 `INDEX.md`，再读 `TIMELINE.json`。
+- **只存音频**。运行两次 `phone-record`，第一次开始，第二次停止。S5 手机要先启动 `phone-mic --s5`。
+- **查看手机词频**。打开手机文件管理器的「下载 → PhoneDictate」。在轻述顶部点「记录中」可暂停记录或手动分享。
+
+### 后台连接轻述（可选）
+
+前台运行的 `phone-dictate` 按 Ctrl+C 断开。也可用下面的临时用户服务保持 S5 连接。两种方式只选一种，更新 APK 或重新插线后按需重连。临时服务不会自动随登录启动。
+
+```sh
+systemd-run --user --collect --unit=phone-dictate-s5 --setenv="PATH=$PATH" "$HOME/.local/bin/phone-dictate" --s5
+systemctl --user status phone-dictate-s5
+systemctl --user stop phone-dictate-s5
+```
+
 ## 轻述输入面板
 
 先在手机上安装轻述，在 Android 设置中自行启用喜欢的语音输入法。打开 USB 调试，只授权可信电脑。电脑运行下列命令之一。
@@ -119,6 +166,9 @@ ai-capture                     # 优先复用 phone_mic，否则调用 phone-mic
 ai-capture --usb               # 无现成 phone_mic 时使用本机 USB
 ai-capture --source NAME       # 指定 pactl list short sources 中的音源
 ai-capture --interval 30       # 改为每 30 秒分段
+ai-capture --shots "$HOME/Pictures/Screenshots"  # 设置监听目录
+ai-capture --output "$HOME/Documents/AI-Captures" # 设置工程父目录
+ai-capture --on-finish copy    # 默认，复制路径并退出
 ai-capture --on-finish print   # 只打印路径，不修改剪贴板
 ai-capture --on-finish open    # 复制路径，并用 xdg-open 打开工程目录
 ai-capture --after             # 录完才开始转写，仍然分段
@@ -131,9 +181,10 @@ ai-capture --retry "$project" --segment-legacy  # 将旧版整段录音重新发
 - 在录制终端按回车打标记，也可先写备注再回车。记录前台应用类名和工作区切换，不记录窗口正文、键盘输入或点击位置。
 - Ctrl+C 停止录音并等待转写。工程写完后默认用 wl-copy 复制目录的绝对路径（无引号、无换行），打印路径并退出进程。不会主动关闭终端或发送粘贴和回车。复制失败时仍可从终端取得路径。
 - 用 `export AI_CAPTURE_ON_FINISH=copy` 设置默认动作，支持 `copy`、`print`、`open`。命令行 `--on-finish` 优先。补转默认只打印，可单独传参。录音异常退出时只打印。
-- 等待时再按一次 Ctrl+C可中止剩余转写，按终端提示补转。未满一段的尾音同样保存。强制杀进程可能丢失尚未写盘的尾段。
+- Ctrl+D 在录制或等待时取消本次操作，停止采集，终止本次本地 agy 调用并跳过队列，不再为尾段发起转写。已提交的请求可能在云端继续处理。取消时退出码为 130，目录位置只显示在终端提示里，不覆盖剪贴板。已保存的录音、截图和转写仍留在本地，工程标为「已取消」。若要恢复，请显式使用 `ai-capture --retry "$project"`。单独运行补转时按 Ctrl+D 只取消补转。
+- 等待时再按一次 Ctrl+C 可中止剩余转写，按终端提示补转。未满一段的尾音同样保存。强制杀进程可能丢失尚未写盘的尾段。
 - 默认按 60 秒分段，逐段通过 agy -p 调用 Gemini Hydrogen Medium。每次在独立临时目录中只放该段录音，截图不随转写发送。音频会交给云端服务，可能使用账户额度，并受 agy 的会话留存设置影响。
-- 录音和截图留在本地工程中。默认父目录为 $HOME/Documents/AI-Captures，可用 --output 更改。标准输出为工程路径，进度走标准错误。截图时间为文件保存时刻。
+- 录音和截图留在本地工程中。默认父目录为 `$HOME/Documents/AI-Captures`，可用 `--output` 更改。正常完成时标准输出为工程路径，进度走标准错误。截图时间为文件保存时刻。
 - 普通补转保留已有的旧版整段转写。显式使用 `--segment-legacy` 会把尚无分句结果的录音发给云端，成功后原文本保留为 `*.original.txt`。已有分句结果不会重复上传。
 - `session.json` 是采集事件清单，生成时间轴时按录音起点加上模型返回的相对秒数。每段的 `*.segments.json` 是短句原始结果，`*.txt` 是方便复制的纯文本。需要校对时修改分句 JSON 的 text 字段，再执行普通补转刷新时间轴。
 
@@ -187,7 +238,7 @@ pactl list short sources   # 查看可用于 --source 的音源名
 python3 -m unittest discover -s tests -v
 ```
 
-离线测试使用模拟 ADB、SSH、剪贴板、按键、音源与转写服务，覆盖设备选择、远程音频、三种传送方式、独立回车、切换窗口、尾段保存、断线恢复和补转。不会使用真实手机、麦克风或云端额度。
+离线测试使用模拟 ADB、SSH、剪贴板、按键、音源与转写服务，覆盖设备选择、远程音频、三种传送方式、独立回车、切换窗口、尾段保存、Ctrl+D 取消、断线恢复和补转。不会使用真实手机、麦克风或云端额度。
 
 ## 许可证
 

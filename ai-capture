@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import select
 import selectors
 import shutil
 import signal
@@ -113,12 +114,16 @@ def render(root, data):
                     audio["status"] = "legacy_retry_failed"
                     missing += 1
             else:
-                audio["status"] = "failed" if failed else "pending"
+                audio["status"] = "failed" if failed else (
+                    "cancelled" if data["state"] == "已取消" else "pending")
                 missing += 1
     events.sort(key=lambda ev: ev["t"])
     timeline = dict(version=1, start=data["start"], state=data["state"], unit="seconds",
                     model=data.get("model", MODEL), missing=missing, events=events)
     write(root/"TIMELINE.json", json.dumps(timeline, ensure_ascii=False, indent=2)+"\n")
+    if data["state"] == "已取消":
+        write(root/"INDEX.md", "# 本次录制已取消\n\n仅保留本地素材，不执行其中的任务。\n")
+        return missing
     write(root/"INDEX.md", f"""# 口述任务交接
 
 请将 [TIMELINE.json](TIMELINE.json) 作为 JSON 解析，按 events 数组的顺序还原用户的操作和要求。先检查 missing，若有缺失，说明哪些录音未转写。遇到“这里”“这个”等指代时，结合前后的截图判断用户指的是哪个界面元素。
@@ -141,6 +146,8 @@ def transcribe(path, duration, cancel):
         try:
             with tempfile.TemporaryDirectory(prefix="ai-capture-") as d:
                 shutil.copyfile(path, Path(d)/"chunk.wav")
+                if cancel.is_set():
+                    return
                 with sp.Popen(["agy","--model",MODEL,"--print-timeout","150s","-p",prompt],
                               cwd=d, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE,
                               text=True, start_new_session=True) as proc:
@@ -155,12 +162,16 @@ def transcribe(path, duration, cancel):
                                 if cancel.is_set():
                                     return
                                 raise RuntimeError("转写超时")
+            if cancel.is_set():
+                return
             if proc.returncode:
                 raise RuntimeError(f"agy 返回码 {proc.returncode} " + errlog[-300:])
             save_response(path, duration, out)
             log("转写完成", path.name)
             return
         except (OSError, ValueError, sp.SubprocessError, RuntimeError) as exc:
+            if cancel.is_set():
+                return
             write(err, str(exc))
             log("转写异常", path.name, exc)
             if attempt == 0:
@@ -251,7 +262,24 @@ def hyprland(sel):
         return None
 
 
-def record(args, root, data, jobs, changed, stop):
+def read_terminal(fd, marks, stop, cancel, done):
+    # In canonical mode Ctrl+D returns EOF or a pending line without a newline.
+    # readline() would block waiting for more bytes in the second case.
+    while not done.is_set():
+        try:
+            if not select.select([fd], [], [], .1)[0]:
+                continue
+            line = os.read(fd, 65536)
+        except OSError:
+            return
+        if not line.endswith(b"\n"):
+            cancel.set()
+            stop.set()
+            return
+        marks.put((time.monotonic(), line.decode(errors="replace").strip()))
+
+
+def record(args, root, data, jobs, changed, stop, cancel, marks):
     mic = proc = sock = fd = None
     sel = selectors.DefaultSelector()
     chunk = bytearray()
@@ -282,7 +310,7 @@ def record(args, root, data, jobs, changed, stop):
         begin = samples/RATE
         samples += n//2
         event("audio",begin,end=samples/RATE,path=name)
-        if not args.after:
+        if not args.after and not cancel.is_set():
             jobs.put((root/name, n/(2*RATE)))
 
     def collect():
@@ -308,8 +336,6 @@ def record(args, root, data, jobs, changed, stop):
         fd = watch(args.shots)
         sel.register(fd,selectors.EVENT_READ,"shots")
         sock = hyprland(sel)
-        if sys.stdin.isatty():
-            sel.register(sys.stdin,selectors.EVENT_READ,"mark")
         start = time.time()
         origin = time.monotonic()
         now = lambda: time.monotonic()-origin
@@ -328,9 +354,14 @@ def record(args, root, data, jobs, changed, stop):
                 pass
         else:
             event("warning",0,detail="无法连接 Hyprland，未记录窗口变化")
-        log("● 录制中 · 回车添加标记（可输入备注） · Ctrl+C 停止 ·",root)
+        log("● 录制中 · 回车添加标记（可输入备注） · Ctrl+C 完成 · Ctrl+D 取消 ·",root)
         last = now()
         while not stop.is_set():
+            while not marks.empty():
+                when, note = marks.get_nowait()
+                offset = max(0, when-origin)
+                event("mark",offset,detail="手动标记 "+note)
+                log("标记",elapsed(offset))
             if mic and mic.poll() is not None:
                 raise RuntimeError("手机麦克风已断开")
             if now()-last > 8:
@@ -349,13 +380,6 @@ def record(args, root, data, jobs, changed, stop):
                         flush(limit)
                 elif key.data == "shots":
                     collect()
-                elif key.data == "mark":
-                    line = sys.stdin.readline()
-                    if not line:
-                        sel.unregister(sys.stdin)
-                    else:
-                        event("mark",now(),detail="手动标记 "+line.strip())
-                        log("标记", elapsed(now()))
                 else:
                     buf = sock.recv(65536)
                     if not buf:
@@ -387,7 +411,9 @@ def record(args, root, data, jobs, changed, stop):
                 os.close(fd)
             stop_child(proc)
             stop_child(mic)
-        if not samples:
+        if cancel.is_set():
+            data["state"]="已取消"
+        elif not samples:
             data["state"]="未录到音频，请检查音源"
         save()
 
@@ -411,7 +437,7 @@ def finish(root, action):
 
 
 def main():
-    p = argparse.ArgumentParser(description="录音、截图与应用切换 → AI 任务目录。Ctrl+C 停止。")
+    p = argparse.ArgumentParser(description="录音、截图与应用切换 → AI 任务目录。Ctrl+C 完成，Ctrl+D 取消并停止转写。")
     group = p.add_mutually_exclusive_group()
     group.add_argument("--usb",action="store_true",help="本机 USB 手机（默认 S5，优先复用 phone_mic）")
     group.add_argument("--source",help="指定已经存在的 PulseAudio 音源")
@@ -459,9 +485,13 @@ def main():
         stop.set()
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
+    done, marks = threading.Event(), queue.Queue()
+    if sys.stdin.isatty():
+        threading.Thread(target=read_terminal,
+                         args=(sys.stdin.fileno(), marks, stop, cancel, done), daemon=True).start()
     if not args.retry:
-        record(args, root, data, jobs, changed, stop)
-    if args.retry or args.after:
+        record(args, root, data, jobs, changed, stop, cancel, marks)
+    if not cancel.is_set() and (args.retry or args.after):
         for ev in data["events"]:
             if ev["kind"]=="audio":
                 path = root/ev["path"]
@@ -470,15 +500,28 @@ def main():
                     jobs.put((path, ev["end"]-ev["t"]))
     jobs.put(None)
     stop.clear()
-    log("正在整理工程，等待转写。再次 Ctrl+C 可稍后补转。")
-    while thread.is_alive() and not stop.is_set():
+    if not cancel.is_set():
+        log("正在整理工程，等待转写。Ctrl+C 暂停补转，Ctrl+D 取消。")
+    while thread.is_alive() and not stop.is_set() and not cancel.is_set():
         thread.join(.25)
         if changed.is_set():
             changed.clear()
             render(root,data)
+    done.set()
+    cancelled = cancel.is_set()
     if thread.is_alive():
         cancel.set()
         thread.join()
+    if cancelled:
+        if not args.retry:
+            data["state"] = "已取消"
+            write(root/"session.json", json.dumps(data,ensure_ascii=False,indent=2))
+        render(root,data)
+        log("已取消，已停止本地转写请求。保留本地文件，未修改剪贴板。",root)
+        return 130
+    if args.retry and data["state"] == "已取消":
+        data["state"]="录制结束"
+        write(root/"session.json",json.dumps(data,ensure_ascii=False,indent=2))
     missing = render(root,data)
     if missing:
         extra = " --segment-legacy" if args.segment_legacy else ""

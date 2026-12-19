@@ -164,3 +164,63 @@ print('[{"start":0.1,"end":0.2,"text":"测试，"},{"start":0.3,"end":0.4,"text"
         self.env["COPY_FAIL"]="1"
         root=self.capture()
         self.assertTrue((root/"INDEX.md").exists())
+
+    def cancel_session(self, *, after=False, waiting=False):
+        import pty
+        self.stub("agy", """import os, pathlib, time
+with (pathlib.Path(os.environ["TESTDIR"])/"calls").open("a") as f:
+    print(os.getpid(),file=f)
+time.sleep(45)
+""")
+        master, slave = pty.openpty()
+        self.addCleanup(os.close,master)
+        self.addCleanup(os.close,slave)
+        args = [CLI,"--source","synthetic","--interval","1",
+                "--output",self.home/"out","--shots",self.home/"shots","--on-finish","open"]
+        if after:
+            args.append("--after")
+        proc = subprocess.Popen(args,env=self.env,stdin=slave,stdout=subprocess.PIPE)
+        calls = self.home/"calls"
+        try:
+            for _ in range(200):
+                if list(self.home.glob("out/*/audio/0002.wav")):
+                    break
+                time.sleep(.02)
+            root = next((self.home/"out").iterdir())
+            if waiting:
+                proc.send_signal(signal.SIGINT)
+            if not after or waiting:
+                for _ in range(200):
+                    if calls.exists() and calls.stat().st_size:
+                        break
+                    time.sleep(.02)
+                self.assertTrue(calls.exists())
+            os.write(master,b"unfinished note\x04" if after else b"\x04")
+            stdout,_ = proc.communicate(timeout=6)
+            self.assertEqual(proc.returncode,130)
+            self.assertFalse(stdout)
+            self.assertFalse((self.home/"clipboard").exists())
+            self.assertFalse((self.home/"opened").exists())
+            self.assertEqual(json.loads((root/"session.json").read_text())["state"],"已取消")
+            self.assertEqual([e["status"] for e in self.events(root) if e["kind"]=="audio"],
+                             ["cancelled"]*3)
+            if after and not waiting:
+                self.assertFalse(calls.exists())
+            else:
+                pids = calls.read_text().splitlines()
+                self.assertEqual(len(pids),1)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(pids[0]),0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def test_cancel_live_and_queue(self):
+        self.cancel_session()
+
+    def test_cancel_before_upload(self):
+        self.cancel_session(after=True)
+
+    def test_cancel_while_waiting(self):
+        self.cancel_session(after=True,waiting=True)
