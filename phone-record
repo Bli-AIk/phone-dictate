@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Alt + 截图键：切换手机录音。只关闭本次录音自己启动的麦克风。"""
+import datetime
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess as sp
+import sys
+import time
+
+UNIT = "phone-record.service"
+DIR = Path.home() / "Music" / "Recordings"
+stopping = False
+
+
+def notify(title, text, timeout=5000):
+    sp.run(["notify-send", "-a", "手机录音", "-i", "audio-input-microphone",
+            "-h", "string:x-dunst-stack-tag:phone-record", "-t", str(timeout),
+            title, text], check=False)
+
+
+def toggle():
+    state = sp.check_output(["systemctl", "--user", "show", "-p", "ActiveState",
+                             "--value", UNIT], text=True).strip()
+    if state in ("active", "activating"):
+        sp.run(["systemctl", "--user", "stop", UNIT], check=True)
+    elif state != "deactivating":
+        sp.run(["systemd-run", "--user", "--quiet", "--collect", "--unit", UNIT,
+                "-p", "KillMode=mixed", "-p", "TimeoutStopSec=10",
+                str(Path(__file__).resolve()), "--record",
+                os.environ.get("PHONE_RECORD_DIR", str(DIR))], check=True)
+
+
+def request_stop(*_):
+    global stopping
+    stopping = True
+
+
+def close_process(proc, sig):
+    if proc and proc.poll() is None:
+        proc.send_signal(sig)
+        try:
+            proc.wait(timeout=4)
+        except sp.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def sources():
+    return {row.split()[1]: row.split()[-1] for row in
+            sp.check_output(["pactl", "list", "short", "sources"], text=True).splitlines()}
+
+
+def record(folder):
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
+    os.umask(0o077)
+    mic = recorder = None
+    output = None
+    notify("正在连接手机麦克风…", "Alt + 截图键取消", 0)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        if "phone_mic" not in sources():
+            mic = sp.Popen([Path.home() / ".local/bin/phone-mic"])
+        for _ in range(100):
+            if stopping:
+                notify("已取消录音", "")
+                return
+            if mic and mic.poll() is not None:
+                raise RuntimeError("请连接并解锁手机，确认已授权 USB 调试")
+            nodes = sources()
+            if "phone_mic" in nodes and nodes.get("phone_mic_bus.monitor") == "RUNNING":
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("手机麦克风连接超时，请解锁手机再试")
+
+        name = sp.check_output(["pactl", "-f", "json", "list", "sources"], text=True)
+        model = next(s["description"] for s in json.loads(name) if s["name"] == "phone_mic")
+        stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S-%f")
+        output = folder / f"录音_{stamp}.flac"
+        recorder = sp.Popen(["pw-record", "--target", "phone_mic", "--rate", "48000",
+                             "--channels", "2", "--format", "s16", "--properties",
+                             "{ node.dont-reconnect = true node.dont-fallback = true }", output])
+        announced = False
+        deadline = time.monotonic() + 10
+        while not stopping and recorder.poll() is None:
+            if mic and mic.poll() is not None:
+                break
+            if not announced:
+                if output.exists() and output.stat().st_size > 128:
+                    notify("🔴 正在录音", model.replace("_", " ") + "\nAlt + 截图键停止并保存", 0)
+                    announced = True
+                elif time.monotonic() >= deadline:
+                    raise RuntimeError("未收到手机音频，请解锁手机再试")
+            time.sleep(0.1)
+        requested = stopping and recorder.poll() is None
+    finally:
+        close_process(recorder, signal.SIGINT)
+        close_process(mic, signal.SIGTERM)
+
+    # pw-record 收到 SIGINT 后正常写完文件也会返回 1，以停止请求和 FLAC 帧数确认。
+    if not output.exists():
+        raise RuntimeError("未录到音频，请检查手机连接")
+    samples = int(sp.check_output(["metaflac", "--show-total-samples", output]))
+    if not samples:
+        raise RuntimeError("未录到音频，请检查手机连接")
+    if requested and recorder.returncode in (0, 1):
+        notify(f"录音已保存 · {samples / 48000:.1f} 秒", str(output))
+    else:
+        notify("录音中断，请检查文件", str(output))
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:2] == ["--record"]:
+            record(Path(sys.argv[2]))
+        else:
+            toggle()
+    except (RuntimeError, OSError, sp.SubprocessError, StopIteration) as exc:
+        notify("录音失败", str(exc) or "手机麦克风已断开")
+        raise

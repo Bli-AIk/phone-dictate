@@ -14,7 +14,7 @@ import java.util.concurrent.Executors;
 final class Bridge implements Closeable {
     interface Listener {
         void connection(boolean ready);
-        void result(int id, boolean ok);
+        void result(int id, boolean ok, String message);
     }
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService writer = Executors.newSingleThreadExecutor();
@@ -47,7 +47,8 @@ final class Bridge implements Closeable {
                         JSONObject response = new JSONObject(line);
                         int id = response.getInt("id");
                         boolean ok = response.getBoolean("ok");
-                        main.post(() -> listener.result(id, ok));
+                        String message = response.optString("message", ok ? "已复制到电脑剪贴板" : "复制失败");
+                        main.post(() -> listener.result(id, ok, message));
                     }
                 } catch (Exception ignored) {
                     if (closed) break;
@@ -65,15 +66,15 @@ final class Bridge implements Closeable {
         }
     }
 
-    void send(int id, String text) {
+    void send(int id, String text, String mode) {
         LocalSocket target = peer;
         writer.execute(() -> {
             try {
                 if (target == null || target != peer) throw new IOException();
-                String line = new JSONObject().put("id", id).put("text", text).toString();
+                String line = new JSONObject().put("id", id).put("text", text).put("mode", mode).toString();
                 target.getOutputStream().write((line + "\n").getBytes(StandardCharsets.UTF_8));
             } catch (Exception e) {
-                main.post(() -> listener.result(id, false));
+                main.post(() -> listener.result(id, false, "连接失败，文字已保留"));
             }
         });
     }

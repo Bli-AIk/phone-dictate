@@ -26,7 +26,7 @@ class DictateTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             select_device(LIST + "p2 device device:taimen\n")
 
-    def simulate(self, remote, fail):
+    def simulate(self, remote, fail, mode=None, window="kitty", switch=False):
         with tempfile.TemporaryDirectory() as d, socket.socket() as srv:
             def stub(name, body):
                 file = Path(d, name)
@@ -35,6 +35,11 @@ class DictateTests(unittest.TestCase):
                 return str(file)
             stub("adb", "case $1 in devices) echo '"+LIST+"' ;; -s) test \"$2\" = p1 ;; *) exit 1 ;; esac")
             stub("wl-copy", "cat > \"$OUTPUT\"; exit " + ("1" if fail else "0"))
+            stub("wl-paste", 'cat "$OUTPUT"')
+            stub("wtype", 'echo "$*" >> "$OUTPUT.keys"')
+            stub("hyprctl", 'addr=abc\n' +
+                 ('if test -e "$OUTPUT.keys"; then addr=def; fi\n' if switch else '') +
+                 """printf '{"address":"%s","class":"%s","pid":1}' "$addr" """ + window)
             cfg = Path(d, "phone-dictate")
             cfg.mkdir()
             fake = stub("ssh-mock", 'exec sh -c "$*"')
@@ -60,10 +65,28 @@ class DictateTests(unittest.TestCase):
                     conn.sendall(b"READY\n")
                     with conn.makefile("rb") as reader:
                         for n, text in enumerate(["中文 + Codex\n不要提交 & echo $HOME", "请用 Kotlin 修改 🎙️"]):
-                            payload = json.dumps(dict(id=n,text=text),ensure_ascii=False)
+                            keys = Path(d, "clipboard.keys")
+                            keys.unlink(missing_ok=True)
+                            event = dict(id=n, text="" if mode == "return" else text)
+                            if mode:
+                                event["mode"] = mode
+                            payload = json.dumps(event,ensure_ascii=False)
                             conn.sendall((payload+"\n").encode())
-                            self.assertEqual(json.loads(reader.readline()),dict(id=n,ok=not fail))
-                            self.assertEqual(dest.read_text(),text)
+                            ack = json.loads(reader.readline())
+                            self.assertEqual(ack["id"], n)
+                            self.assertEqual(ack["ok"], not (fail or switch))
+                            self.assertTrue(ack["message"])
+                            expected = ["-k Return"] if mode == "return" else []
+                            if mode in ("paste", "enter") and not fail:
+                                expected.append("-M ctrl -M shift -k v -m shift -m ctrl"
+                                                if window == "kitty" else "-M ctrl -k v -m ctrl")
+                                if mode == "enter" and not switch:
+                                    expected.append("-k Return")
+                            self.assertEqual(keys.read_text().splitlines() if keys.exists() else [], expected)
+                            if mode == "return":
+                                self.assertFalse(dest.exists())
+                            else:
+                                self.assertEqual(dest.read_text(),text)
             finally:
                 try:
                     out, err = proc.communicate(timeout=6)
@@ -82,3 +105,15 @@ class DictateTests(unittest.TestCase):
 
     def test_clipboard_error(self):
         self.simulate(True, True)
+
+    def test_return_without_clipboard(self):
+        self.simulate(True, False, "return")
+
+    def test_phone_modes(self):
+        self.simulate(True, False, "copy")
+        self.simulate(True, False, "paste", "firefox")
+        self.simulate(True, False, "enter")
+        self.simulate(True, True, "enter")
+
+    def test_focus_switch_blocks_return(self):
+        self.simulate(True, False, "enter", switch=True)

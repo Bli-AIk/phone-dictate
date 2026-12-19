@@ -2,15 +2,16 @@
 """Receive drafts from the Android app and write the Wayland clipboard."""
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import shutil
 import subprocess as sp
 import sys
+import time
+
+from transport import remote_command
 
 ROOT = Path(__file__).resolve().parent
-CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "phone-dictate/config.json"
 
 
 def copy(text):
@@ -23,19 +24,80 @@ def copy(text):
         return False
 
 
+TERMINALS = {
+    "kitty", "alacritty", "foot", "footclient", "org.wezfurlong.wezterm",
+    "wezterm", "com.mitchellh.ghostty", "ghostty", "konsole", "org.kde.konsole",
+    "gnome-terminal", "gnome-terminal-server", "org.gnome.terminal",
+    "org.gnome.console", "org.gnome.ptyxis", "xfce4-terminal", "terminator",
+}
+
+
+def focused_window():
+    win = json.loads(sp.check_output(["hyprctl", "-j", "activewindow"], timeout=2))
+    if not win.get("address") or win.get("hidden") or win.get("mapped") is False:
+        raise RuntimeError("没有聚焦窗口")
+    return win["address"], win.get("pid"), (win.get("class") or win.get("initialClass", "")).lower()
+
+
+def paste(text, enter, target):
+    # Never send dictated text as a command or a keyboard argument.
+    sent = False
+    try:
+        if target is None:
+            raise RuntimeError("未找到聚焦窗口或缺少 Hyprland")
+        keys = ["-M", "ctrl"]
+        if target[2] in TERMINALS:
+            keys += ["-M", "shift"]
+        keys += ["-k", "v"]
+        if target[2] in TERMINALS:
+            keys += ["-m", "shift"]
+        keys += ["-m", "ctrl"]
+        for step in ([keys, ["-k", "Return"]] if enter else [keys]):
+            if sent:
+                time.sleep(0.25)
+            contents = sp.check_output(
+                ["wl-paste", "--no-newline", "--type", "text/plain;charset=utf-8"], timeout=2)
+            if contents != text.encode("utf-8"):
+                raise RuntimeError("剪贴板已变化")
+            if focused_window() != target:
+                raise RuntimeError("窗口焦点已变化")
+            sp.run(["wtype", *step], check=True, timeout=2)
+            sent = True
+        return True, "已发送粘贴和回车" if enter else "已发送粘贴快捷键"
+    except (ValueError, RuntimeError, OSError, sp.SubprocessError) as error:
+        action = "回车" if sent else "粘贴"
+        print(f"{action}未确认：{error}", file=sys.stderr)
+        return False, f"已复制，{action}未确认，请检查窗口"
+
+
+def deliver(event):
+    mode = event.get("mode", "copy")
+    if mode == "return":
+        try:
+            if focused_window() != focused_window():
+                raise RuntimeError("窗口焦点已变化")
+            sp.run(["wtype", "-k", "Return"], check=True, timeout=2)
+            return True, "已向当前窗口发送回车"
+        except (ValueError, RuntimeError, OSError, sp.SubprocessError) as error:
+            print(f"回车未确认：{error}", file=sys.stderr)
+            return False, "回车未确认，请检查窗口"
+    target = None
+    if mode in ("paste", "enter"):
+        try:
+            target = focused_window()
+        except (ValueError, RuntimeError, OSError, sp.SubprocessError):
+            pass
+    if not copy(event["text"]):
+        return False, "复制失败，文字已保留"
+    if mode in ("paste", "enter"):
+        return paste(event["text"], mode == "enter", target)
+    return True, "已复制到电脑剪贴板"
+
+
 def command(opts, apk_size):
     if not opts.s5:
         return [sys.executable, "-u", str(ROOT / "bridge.py"), opts.serial, str(apk_size)], b""
-    if not CONFIG.is_file():
-        raise RuntimeError(f"请先设置 S5 的 SSH 命令和远程 Python 路径：{CONFIG}")
-    cfg = json.loads(CONFIG.read_text())
-    script = (ROOT / "bridge.py").read_bytes()
-    py = cfg.get("python", "python")
-    # The remote command must work under Windows cmd.exe as well as a POSIX shell.
-    launch = f'"{py}" -u -c "import sys;exec(sys.stdin.buffer.read({len(script)}))"'
-    if " " not in py:
-        launch = launch.replace(f'"{py}"', py, 1)
-    return [*cfg["ssh"], launch, opts.serial or "-", str(apk_size)], script
+    return remote_command((ROOT / "bridge.py").read_bytes(), opts.serial or "-", str(apk_size))
 
 
 def main():
@@ -66,10 +128,11 @@ def main():
             if event.get("ready"):
                 print("已连接 · 解锁手机后长按输入法空格说话 · Ctrl+C 退出", flush=True)
                 continue
-            ok = copy(event["text"])
-            proc.stdin.write((json.dumps({"id": int(event["id"]), "ok": ok}) + "\n").encode())
+            ok, message = deliver(event)
+            ack = {"id": int(event["id"]), "ok": ok, "message": message}
+            proc.stdin.write((json.dumps(ack) + "\n").encode())
             proc.stdin.flush()
-            print(f"已复制 {len(event['text'])} 字" if ok else "复制失败，请在手机上重试", flush=True)
+            print(message, flush=True)
     finally:
         try:
             proc.stdin.close()

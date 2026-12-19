@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(dirname "$(readlink -f "$0")")
+s5=false
+if [[ ${1:-} == --s5 ]]; then s5=true; shift; fi
+if (( $# > 1 )) || [[ ${1:-} == -* || ! ${1:-} =~ ^[a-zA-Z0-9_.:-]*$ ]]; then
+  echo "用法：phone-mic [--s5] [ADB序列号]" >&2
+  exit 2
+fi
+serial=${1:-${PHONE_MIC_SERIAL:-}}
+umask 077
+dir=$(mktemp -d "${XDG_RUNTIME_DIR:?}/phone-mic.XXXXXXXX")
+fifo=$dir/live.wav
+pcm=$dir/stream.pcm
+mkfifo "$fifo" "$pcm"
+children=()
+cleanup() {
+  trap - EXIT INT TERM HUP
+  for pid in "${children[@]}"; do kill "$pid" 2>/dev/null || :; done
+  wait || :
+  if [[ -n ${source_id:-} ]]; then pactl unload-module "$source_id" || :; fi
+  if [[ -n ${sink_id:-} ]]; then pactl unload-module "$sink_id" || :; fi
+  unlink "$pcm"
+  unlink "$fifo"
+  rmdir "$dir"
+}
+trap cleanup EXIT
+trap 'exit 0' INT TERM HUP
+exec 9>"$XDG_RUNTIME_DIR/phone-mic.lock"
+flock -n 9 || { echo "phone-mic 已在运行" >&2; exit 1; }
+if $s5; then
+  python3 "$root/mic.py" --s5 "$serial" > "$pcm" &
+  children+=("$!")
+  exec 8<"$pcm"
+  if ! read -r -t 25 -u 8 serial; then
+    echo "S5 麦克风连接失败，请检查专用网线、手机连接和 USB 调试授权" >&2
+    exit 1
+  fi
+  serial=${serial%$'\r'}
+else
+  serial=$(python3 "$root/mic.py" --usb "$serial")
+fi
+mic=Android_Mic
+if $s5; then mic="S5_$mic"; fi
+sink_id=$(pactl load-module module-null-sink sink_name=phone_mic_bus sink_properties=device.description=Phone_Mic_Bus rate=48000 channels=2)
+source_id=$(pactl load-module module-remap-source master=phone_mic_bus.monitor source_name=phone_mic source_properties=device.description="$mic")
+if ! $s5; then
+  # Decode the streaming WAV header without storing audio or playing to speakers.
+  ffmpeg -nostdin -loglevel error -probesize 128 -analyzeduration 1 -f wav -i "$fifo" -ar 48000 -ac 2 -f s16le -flush_packets 1 pipe:1 > "$pcm" &
+  children+=("$!")
+  scrcpy -s "$serial" --no-window --no-video --no-control --no-playback --audio-source=mic --audio-codec=raw --require-audio --record="$fifo" &
+  children+=("$!")
+fi
+play=(pacat --playback --device=phone_mic_bus --raw --rate=48000 --channels=2 --format=s16le --latency-msec=40)
+if $s5; then
+  "${play[@]}" <&8 &
+else
+  "${play[@]}" < "$pcm" &
+fi
+children+=("$!")
+exec 8<&-
+echo "手机麦克风：$mic (phone_mic)。按 Ctrl+C 停止。"
+wait -n

@@ -6,3 +6,15 @@ __pycache__/
 *.pyc
 .idea/
 local.properties
+/config.json
+/.env
+*.wav
+*.flac
+*.jar
+/AI-Captures/
+/Recordings/
+**/screenshots/
+**/audio/
+**/session.json
+**/TIMELINE.md
+**/INDEX.md

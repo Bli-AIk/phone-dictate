@@ -14,6 +14,30 @@ public class MainActivity extends Activity implements Bridge.Listener {
     EditText draft;
     TextView status, info, action, count;
     Switch auto;
+    TextView modeButton;
+    final String[] modes = {"copy", "paste", "enter"};
+    final String[] labels = {"仅复制", "自动粘贴", "粘贴并回车"};
+    final String[] actions = {"复制到电脑", "粘贴到当前窗口", "粘贴并回车"};
+    int mode;
+    void selectMode(int index) {
+        draft.removeCallbacks(finishInput);
+        mode = index;
+        modeButton.setText(labels[mode]+"  ▾");
+        modeButton.setTextColor(mode==2 ? 0xFFA13920 : green);
+        modeButton.setBackground(box(mode==2 ? 0xFFFFE5D9 : 0xFFDBEFE6,12));
+        action.setText(actions[mode]);
+        info.setText(mode==2 ? "注意：回车可能直接发送消息或执行命令"
+                : mode==1 ? "粘贴到电脑当前聚焦的窗口" : "只写入电脑剪贴板");
+    }
+    void chooseMode(View anchor) {
+        draft.removeCallbacks(finishInput);
+        PopupMenu popup = new PopupMenu(this, anchor);
+        for (int i=0;i<labels.length;i++) popup.getMenu().add(1, i+1, i, labels[i]);
+        popup.getMenu().setGroupCheckable(1,true,true);
+        popup.getMenu().findItem(mode+1).setChecked(true);
+        popup.setOnMenuItemClickListener(item->{ selectMode(item.getItemId()-1); return true; });
+        popup.show();
+    }
     Bridge bridge;
     boolean ready, active, holding;
     int id, pending;
@@ -51,22 +75,35 @@ public class MainActivity extends Activity implements Bridge.Listener {
         if (auto.isChecked() && ready && active && !holding && draft.length()>0)
             draft.postDelayed(finishInput,1200);
     }
+    void pressEnter() {
+        if (!ready) { info.setText("请先在电脑启动 phone-dictate"); return; }
+        if (pending != 0 || holding) { info.setText("传送中，请稍后再按回车"); return; }
+        draft.removeCallbacks(finishInput);
+        sent = null;
+        pending = ++id;
+        info.setText("正在向当前窗口发送回车…");
+        bridge.send(pending, "", "return");
+        awaitReceipt(pending);
+    }
     void send() {
         draft.removeCallbacks(finishInput);
         String text = draft.getText().toString();
         if (!ready) { info.setText("请先在电脑启动 phone-dictate"); return; }
         if (text.trim().isEmpty() || pending != 0) return;
         pending = ++id; sent = text;
-        info.setText("正在复制到电脑…");
-        bridge.send(pending,text);
-        draft.postDelayed(() -> { if (pending != 0 && pending == id) result(pending,false); },5000);
+        info.setText("正在传送…");
+        bridge.send(pending,text,modes[mode]);
+        awaitReceipt(pending);
     }
-    public void result(int n, boolean ok) {
+    void awaitReceipt(int request) {
+        draft.postDelayed(() -> { if (pending == request) result(request,false,"未收到回执，请检查电脑"); },16000);
+    }
+    public void result(int n, boolean ok, String message) {
         if (n != pending) return;
         pending = 0;
-        if (ok && draft.getText().toString().equals(sent)) draft.setText("");
+        if (ok && sent != null && draft.getText().toString().equals(sent)) draft.setText("");
         sent = "";
-        info.setText(ok ? "✓  已复制到电脑剪贴板" : "复制未确认，文字已保留");
+        info.setText((ok ? "✓  " : "") + message);
     }
     public void connection(boolean connected) {
         ready = connected;
@@ -74,7 +111,8 @@ public class MainActivity extends Activity implements Bridge.Listener {
         status.setTextColor(ready ? green : 0xFF596A65);
         if (!ready) {
             draft.removeCallbacks(finishInput);
-            if (pending != 0) result(pending,false);
+            selectMode(0);
+            if (pending != 0) result(pending,false,"连接断开，文字已保留");
             else info.setText("请在电脑启动 phone-dictate");
         } else info.setText("长按键盘空格说话，松开转文字");
     }
@@ -122,19 +160,34 @@ public class MainActivity extends Activity implements Bridge.Listener {
         TextView clear=label("　清空",15,green);
         clear.setOnClickListener(v->{draft.setText("");info.setText("已清空");});
         footer.addView(clear,dp(58),-1);
-        LinearLayout options=row(page,54);
-        TextView ime=label("切换输入法",15,green);options.addView(ime,fill());
+        LinearLayout options=row(page,56);
+        modeButton=label("",15,green);
+        modeButton.setGravity(Gravity.CENTER);
+        modeButton.setOnClickListener(this::chooseMode);
+        options.addView(modeButton,dp(136),dp(44));
+        options.addView(new View(this),fill());
+        TextView ime=label("切换输入法",13,green);footer.addView(ime,dp(80),-1);
         ime.setOnClickListener(v->getSystemService(InputMethodManager.class).showInputMethodPicker());
-        auto=new Switch(this);auto.setText("自动复制  ");auto.setTextColor(ink);
+        auto=new Switch(this);auto.setText("自动传送  ");auto.setTextColor(ink);
         auto.setChecked(getPreferences(0).getBoolean("auto",true));options.addView(auto);
         auto.setOnCheckedChangeListener((v,on)->{
             getPreferences(0).edit().putBoolean("auto",on).apply();
             draft.removeCallbacks(finishInput);
-            info.setText(on?"文字稳定 1.2 秒后复制":"可编辑后手动复制");
+            info.setText(on?"文字稳定 1.2 秒后传送":"可编辑后手动传送");
         });
         info=label("",13,green);info.setGravity(Gravity.CENTER);page.addView(info,-1,dp(34));
         action=label("复制到电脑",17,0xFFFFFFFF);action.setGravity(Gravity.CENTER);
-        action.setBackground(box(green,16));page.addView(action,-1,dp(54));
+        LinearLayout buttons=row(page,54);
+        action.setBackground(box(green,16));buttons.addView(action,fill());
+        buttons.addView(new View(this),dp(10),-1);
+        TextView enter=label("电脑回车 ↵",16,green);
+        enter.setGravity(Gravity.CENTER);
+        enter.setBackground(box(0xFFDBEFE6,16));
+        enter.setOnClickListener(v->{
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            pressEnter();
+        });
+        buttons.addView(enter,dp(118),-1);
         action.setOnClickListener(v->send());
         action.setOnTouchListener((v,e)->{
             boolean cancel=e.getY() < -dp(24);
@@ -144,21 +197,21 @@ public class MainActivity extends Activity implements Bridge.Listener {
                     v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);break;
                 case MotionEvent.ACTION_CANCEL:
                 case MotionEvent.ACTION_UP:
-                    holding=false;action.setBackground(box(green,16));action.setText("复制到电脑");
+                    holding=false;action.setBackground(box(green,16));action.setText(actions[mode]);
                     if (cancel || e.getActionMasked()==MotionEvent.ACTION_CANCEL) {
-                        info.setText("已取消复制，文字已保留");return true;
+                        info.setText("已取消传送，文字已保留");return true;
                     }
                     v.performClick();return true;
             }
             action.setBackground(box(cancel?0xFFBD3F42:0xFF005342,16));
-            action.setText(cancel?"松开取消":"松开复制  ·  上滑取消");return true;
+            action.setText(cancel?"松开取消":"松开传送  ·  上滑取消");return true;
         });
         draft.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int a,int b,int c){}
             public void onTextChanged(CharSequence s,int a,int b,int c){}
             public void afterTextChanged(Editable s){
                 count.setText(s.length()+" 字");
-                if (s.length()>0) info.setText(auto.isChecked()?"文字稳定后自动复制":"松开复制，上滑取消");
+                if (s.length()>0) info.setText(auto.isChecked()?"文字稳定后 · "+actions[mode]:"松开传送，上滑取消");
                 schedule();
             }
         });
