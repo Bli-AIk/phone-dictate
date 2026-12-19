@@ -31,7 +31,8 @@ pathlib.Path(os.environ['TESTDIR'],'ran').touch()
 if os.getenv('FAIL'):
     sys.exit(1)
 assert "每遇一个逗号" in sys.argv[-1]
-print('<transcript>[{"start":0.1,"end":0.2,"text":"测试，"},{"start":0.3,"end":0.4,"text":"好。"}]</transcript>')
+assert "纯 JSON 数组" in sys.argv[-1] and "<transcript>" not in sys.argv[-1]
+print('[{"start":0.1,"end":0.2,"text":"测试，"},{"start":0.3,"end":0.4,"text":"好。"}]')
 """)
 
     def stub(self, name, body):
@@ -122,3 +123,16 @@ print('<transcript>[{"start":0.1,"end":0.2,"text":"测试，"},{"start":0.3,"end
             with self.assertRaises(ValueError):
                 parse(json.dumps(items),2)
         self.assertEqual(parse("[]",2),[])
+
+    def test_json_only_response(self):
+        import runpy
+        save = runpy.run_path(str(CLI))["save_response"]
+        clip = self.home / "test.wav"
+        for out in ("<transcript>[]</transcript>", "```json\n[]\n```",
+                    '{"error":"audio_unavailable"}', '这里是结果：[]',
+                    '[{"start":0,"end":1,"text":"测试","unknown":1}]'):
+            with self.assertRaises(ValueError):
+                save(clip, 1, out)
+            self.assertFalse(clip.with_suffix(".segments.json").exists())
+        save(clip, 1, "  []\n")
+        self.assertEqual(json.loads(clip.with_suffix(".segments.json").read_text()), [])
