@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Toggle a Doubao voice gesture without opening a second text bridge."""
+import argparse
+import os
+from pathlib import Path
+import select
+import socket
+import subprocess as sp
+import sys
+
+from transport import remote_command
+
+ERRORS = {
+    "layout": "仅支持 Pixel 2 XL 原始竖屏尺寸和 560 dpi",
+    "focus": "请解锁手机并打开轻述",
+    "keyboard": "请在轻述中显示豆包输入法键盘",
+    "disconnected": "请先连接轻述（phone-dictate --s5）",
+}
+
+
+def notify(title, detail="", timeout=3500):
+    print(title, detail, flush=True)
+    try:
+        sp.run(["notify-send","-a","轻述","-h","string:x-dunst-stack-tag:phone-talk",
+                "-t",str(timeout),title,detail], timeout=2, check=False)
+    except (OSError,sp.TimeoutExpired):
+        pass
+
+
+def toggle(opts, listener):
+    script = Path(__file__).resolve().with_name("talk_bridge.py")
+    mode = "check" if opts.check else "hold"
+    cmd, payload = ([sys.executable, str(script),mode], b"")
+    if opts.s5:
+        cmd,payload = remote_command(script.read_bytes(), mode)
+    with sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, start_new_session=True) as proc:
+        try:
+            proc.stdin.write(payload)
+            proc.stdin.flush()
+            if not select.select([proc.stdout], [], [], 15)[0]:
+                raise RuntimeError("手机响应超时")
+            status = proc.stdout.readline().decode().strip()
+            if status == "ready":
+                print("轻述连接和豆包键盘已就绪")
+                return
+            if status != "held":
+                raise RuntimeError(ERRORS.get(status,"请检查 ADB、S5 和手机连接"))
+            notify("轻述 · 请说话","再次按快捷键结束",0)
+            ready,_,_ = select.select([listener,proc.stdout],[],[],89)
+            if proc.stdout not in ready:
+                proc.stdin.write(b"stop\n")
+                proc.stdin.flush()
+            if not select.select([proc.stdout],[],[],6)[0] or proc.stdout.readline().strip()!=b"released":
+                raise RuntimeError("未确认松开，请检查手机键盘")
+            notify("轻述 · 已松开","文字按手机当前模式传送")
+        finally:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=3)
+            except sp.TimeoutExpired:
+                proc.kill()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="按一次开始豆包语音，再按一次结束")
+    parser.add_argument("--s5",action="store_true",help="使用 S5 的 ADB")
+    parser.add_argument("--check",action="store_true",help="仅检查轻述和键盘，不触发语音")
+    opts = parser.parse_args()
+    address = os.path.join(os.environ["XDG_RUNTIME_DIR"],"phone-talk-s5.sock" if opts.s5 else "phone-talk.sock")
+    with socket.socket(socket.AF_UNIX) as listener:
+        if opts.check:
+            return toggle(opts,listener)
+        import fcntl
+        with open(address+".lock","a") as lock:
+            try:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:
+                listener.connect(address)
+                return
+            Path(address).unlink(missing_ok=True)
+            listener.bind(address)
+            listener.listen(1)
+            try:
+                toggle(opts,listener)
+            finally:
+                Path(address).unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError,RuntimeError,ValueError,KeyError,sp.SubprocessError) as exc:
+        notify("轻述 · 语音操作失败",str(exc))
+        sys.exit(1)

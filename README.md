@@ -36,6 +36,31 @@ phone-dictate --serial SERIAL
 phone-dictate --s5 --serial SERIAL
 ```
 
+## 手机记录和词频
+
+轻述 0.4 在 Android 10 及以上默认开启手机记录。电脑确认成功后，手机追加发送时间、模式和本次文字，使用 Android ICU 分词，在手机上按次数排序。英文忽略大小写，中文分词可能不准确。单独回车、取消或未收到成功回执不会计入。历史仅表示电脑已处理请求，不能确认目标应用是否发出了消息，也不会追踪其他应用的附件。
+
+在手机文件管理器的「下载 → PhoneDictate」可直接打开两个 UTF-8 文件。**记录以明文存在公共目录，敏感内容请先暂停记录**。点击轻述顶部「记录中」可以暂停，也可以单独选择「分享词频」或「分享历史」。历史和词频不会自动同步到电脑。旧版 Android 仍可输入，但不启用公共记录。
+
+- `history.txt` 每行一条 JSON 记录，保留原文。
+- `words.txt` 每行是出现次数和词语，以制表符分隔。
+
+## 电脑快捷键控制豆包语音
+
+保持 `phone-dictate --s5` 连接，手机解锁，轻述位于前台，显示豆包普通全宽键盘。开启「自动传送」，在手机选择粘贴方式。按一次快捷键，等通知「请说话」再开口，再按一次结束。若希望直接提交，选择「粘贴并回车」，先确认电脑焦点。
+
+```sh
+phone-talk --s5 --check     # 检查连接和键盘，不触发录音
+phone-talk --s5             # 同一命令交替按下 / 松开空格键
+phone-talk                  # 手机接本机 USB
+```
+
+本功能仅针对 Pixel 2 XL 竖屏 1440×2880、560 dpi 的豆包键盘布局。通过 ADB 模拟按住坐标 (710, 2600)，约 90 秒自动松开。更改键盘高度、悬浮模式、单手布局或导航栏后，坐标可能不匹配。快捷键控制的是豆包输入法，识别与发送由手机处理，命令本身不接收音频。桌面提示需要 notify-send。Hyprland Lua 绑定示例（请替换成自己键盘的截图键码）：
+
+```lua
+hl.bind("SUPER + ALT + code:135", hl.dsp.exec_cmd("~/.local/bin/phone-talk --s5"))
+```
+
 ## 从源码安装
 
 保留完整仓库并用符号链接安装命令，Python 辅助模块需要留在脚本旁边。只用录制功能可跳过 Android 编译和 APK 安装。
@@ -48,7 +73,7 @@ cd phone-dictate
 export ANDROID_HOME="$HOME/Android/Sdk"
 ./build.sh
 mkdir -p "$HOME/.local/bin"
-for tool in phone-dictate ai-capture phone-mic phone-record; do
+for tool in phone-dictate phone-talk ai-capture phone-mic phone-record; do
   ln -s "$PWD/$tool" "$HOME/.local/bin/$tool"
 done
 ./phone-dictate --install            # 仅安装，不启动同步

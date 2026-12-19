@@ -19,6 +19,23 @@ public class MainActivity extends Activity implements Bridge.Listener {
     final String[] labels = {"仅复制", "自动粘贴", "粘贴并回车"};
     final String[] actions = {"复制到电脑", "粘贴到当前窗口", "粘贴并回车"};
     int mode;
+    String sentMode;
+    boolean logging, savePending;
+    void historyMenu(TextView button) {
+        draft.removeCallbacks(finishInput);
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("手机记录")
+            .setMessage("下载 / PhoneDictate\n历史和词频为公开明文，可能包含敏感内容。只在你选择分享时导出。")
+            .setPositiveButton(logging ? "暂停记录" : "恢复记录", (dialog,which)->{
+                logging = !logging;
+                if (!logging) savePending=false;
+                getPreferences(0).edit().putBoolean("logging",logging).apply();
+                button.setText(logging ? "记录中" : "已暂停");
+            })
+            .setNeutralButton("分享词频",(d,w)->LocalHistory.share(this,LocalHistory.WORDS))
+            .setNegativeButton("分享历史",(d,w)->LocalHistory.share(this,LocalHistory.HISTORY))
+            .show();
+    }
     void selectMode(int index) {
         draft.removeCallbacks(finishInput);
         mode = index;
@@ -92,15 +109,19 @@ public class MainActivity extends Activity implements Bridge.Listener {
         if (text.trim().isEmpty() || pending != 0) return;
         pending = ++id; sent = text;
         info.setText("正在传送…");
-        bridge.send(pending,text,modes[mode]);
+        sentMode = modes[mode];
+        savePending = logging;
+        bridge.send(pending,text,sentMode);
         awaitReceipt(pending);
     }
     void awaitReceipt(int request) {
         draft.postDelayed(() -> { if (pending == request) result(request,false,"未收到回执，请检查电脑"); },16000);
     }
     public void result(int n, boolean ok, String message) {
-        if (n != pending) return;
+        if (pending == 0 || n != pending) return;
         pending = 0;
+        if (ok && sent != null && savePending) LocalHistory.record(getApplicationContext(),sent,sentMode);
+        savePending = false;
         if (ok && sent != null && draft.getText().toString().equals(sent)) draft.setText("");
         sent = "";
         info.setText((ok ? "✓  " : "") + message);
@@ -132,6 +153,15 @@ public class MainActivity extends Activity implements Bridge.Listener {
         top.addView(logo,dp(32),dp(32));
         TextView title=label("  轻述",22,ink);title.setTypeface(Typeface.DEFAULT_BOLD);
         top.addView(title,fill());
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            logging=getPreferences(0).getBoolean("logging",true);
+            TextView history=label(logging ? "记录中" : "已暂停",13,green);
+            history.setGravity(Gravity.CENTER);
+            history.setBackground(box(0xFFDBEFE6,12));
+            history.setOnClickListener(v->historyMenu(history));
+            top.addView(history,dp(66),dp(40));
+            top.addView(new View(this),dp(8),-1);
+        }
         status=label("",13,green);top.addView(status);
         LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(box(0xFFFFFFFF,18));card.setPadding(dp(16),dp(10),dp(16),dp(4));
