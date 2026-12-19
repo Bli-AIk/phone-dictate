@@ -85,7 +85,7 @@ done
 
 需要 Linux、Python 3.10+、PulseAudio 或 PipeWire 的 `pactl` 和 `parec`，以及已登录的 Antigravity CLI。通过 `agy models` 确认账号可使用 `gemini-4-hydrogen-medium`。没有 Hyprland 时仍可录音和收集截图。
 
-在 Hyprland 上边操作边口述，使用原来的截图键。完成后把终端最后一行的目录交给 AI，让它从 INDEX.md 开始读。工程可以整体移动，图片和录音使用相对路径。
+在 Hyprland 上边操作边口述，使用原来的截图键。完成后直接粘贴剪贴板中的工程目录给 AI，让它从 INDEX.md 开始读。工程可以整体移动，图片和录音使用相对路径。
 
 ### 常用命令
 
@@ -94,6 +94,8 @@ ai-capture                     # 优先复用 phone_mic，否则调用 phone-mic
 ai-capture --usb               # 无现成 phone_mic 时使用本机 USB
 ai-capture --source NAME       # 指定 pactl list short sources 中的音源
 ai-capture --interval 30       # 改为每 30 秒分段
+ai-capture --on-finish print   # 只打印路径，不修改剪贴板
+ai-capture --on-finish open    # 复制路径，并用 xdg-open 打开工程目录
 ai-capture --after             # 录完才开始转写，仍然分段
 ai-capture --retry "$project"  # 只补转缺失文本的录音
 ai-capture --retry "$project" --segment-legacy  # 将旧版整段录音重新发给 Gemini 分句
@@ -102,7 +104,9 @@ ai-capture --retry "$project" --segment-legacy  # 将旧版整段录音重新发
 - 使用手机时先解锁，避免同时打开输入法语音。等终端显示录制中后再说话。工具不会调音量，也不会停止原本就在运行的 phone_mic。
 - 原来的全屏、区域、窗口截图均可用。只收录监听目录下新写完或移入的 PNG、JPEG 和 WebP，按照文件修改时间排列。也会收录其他程序存入该目录的新图。可用 --shots 指定监听目录。
 - 在录制终端按回车打标记，也可先写备注再回车。记录前台应用类名和工作区切换，不记录窗口正文、键盘输入或点击位置。
-- Ctrl+C 停止录音并等待转写。等待时再按一次可中止剩余转写，按终端提示补转。未满一段的尾音同样保存。强制杀进程可能丢失尚未写盘的尾段。
+- Ctrl+C 停止录音并等待转写。工程写完后默认用 wl-copy 复制目录的绝对路径（无引号、无换行），打印路径并退出进程。不会主动关闭终端或发送粘贴和回车。复制失败时仍可从终端取得路径。
+- 用 `export AI_CAPTURE_ON_FINISH=copy` 设置默认动作，支持 `copy`、`print`、`open`。命令行 `--on-finish` 优先。补转默认只打印，可单独传参。录音异常退出时只打印。
+- 等待时再按一次 Ctrl+C可中止剩余转写，按终端提示补转。未满一段的尾音同样保存。强制杀进程可能丢失尚未写盘的尾段。
 - 默认按 60 秒分段，逐段通过 agy -p 调用 Gemini Hydrogen Medium。每次在独立临时目录中只放该段录音，截图不随转写发送。音频会交给云端服务，可能使用账户额度，并受 agy 的会话留存设置影响。
 - 录音和截图留在本地工程中。默认父目录为 $HOME/Documents/AI-Captures，可用 --output 更改。标准输出为工程路径，进度走标准错误。截图时间为文件保存时刻。
 - 普通补转保留已有的旧版整段转写。显式使用 `--segment-legacy` 会把尚无分句结果的录音发给云端，成功后原文本保留为 `*.original.txt`。已有分句结果不会重复上传。

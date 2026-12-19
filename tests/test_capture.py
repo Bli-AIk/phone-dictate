@@ -19,6 +19,17 @@ class Capture(unittest.TestCase):
         self.home = Path(tmp.name)
         self.env = dict(os.environ, PATH=tmp.name+":"+os.environ["PATH"], TESTDIR=tmp.name)
         self.env.pop("HYPRLAND_INSTANCE_SIGNATURE",None)
+        self.env.pop("AI_CAPTURE_ON_FINISH", None)
+        self.stub("wl-copy", """import os, pathlib, sys
+if os.getenv("COPY_FAIL"):
+    sys.exit(1)
+data = sys.stdin.buffer.read()
+assert (pathlib.Path(data.decode())/"TIMELINE.json").is_file()
+(pathlib.Path(os.environ["TESTDIR"])/"clipboard").write_bytes(data)
+""")
+        self.stub("xdg-open", """import os, pathlib, sys
+(pathlib.Path(os.environ["TESTDIR"])/"opened").write_text(sys.argv[1])
+""")
         self.stub("parec", """import os, time
 os.write(1, b'AB'*40000)
 if not os.getenv('DISCONNECT'):
@@ -80,6 +91,7 @@ print('[{"start":0.1,"end":0.2,"text":"测试，"},{"start":0.3,"end":0.4,"text"
 
     def test_after(self):
         root=self.capture("--after")
+        self.assertEqual((self.home/"clipboard").read_bytes(), str(root).encode())
         self.assertEqual(sum(e.get("text") == "测试，" for e in self.events(root)),2)
 
     def test_disconnect(self):
@@ -136,3 +148,19 @@ print('[{"start":0.1,"end":0.2,"text":"测试，"},{"start":0.3,"end":0.4,"text"
             self.assertFalse(clip.with_suffix(".segments.json").exists())
         save(clip, 1, "  []\n")
         self.assertEqual(json.loads(clip.with_suffix(".segments.json").read_text()), [])
+
+    def test_finish_print(self):
+        self.env["AI_CAPTURE_ON_FINISH"]="print"
+        self.capture()
+        self.assertFalse((self.home/"clipboard").exists())
+
+    def test_finish_open(self):
+        self.env["AI_CAPTURE_ON_FINISH"]="print"
+        root=self.capture("--on-finish","open")
+        for name in ("clipboard","opened"):
+            self.assertEqual((self.home/name).read_text(),str(root))
+
+    def test_copy_failure_still_prints(self):
+        self.env["COPY_FAIL"]="1"
+        root=self.capture()
+        self.assertTrue((root/"INDEX.md").exists())

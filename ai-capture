@@ -392,6 +392,24 @@ def record(args, root, data, jobs, changed, stop):
         save()
 
 
+def finish(root, action):
+    if action != "print":
+        try:
+            sp.run(["wl-copy", "--type", "text/plain;charset=utf-8"],
+                   input=str(root).encode("utf-8"), check=True, timeout=5,
+                   stdout=sp.DEVNULL, stderr=sp.DEVNULL, start_new_session=True)
+            log("工程目录已复制到剪贴板")
+        except (OSError, sp.SubprocessError):
+            log("复制失败，请从终端复制下方路径。请检查 wl-copy 和 Wayland 会话。")
+    if action == "open":
+        try:
+            sp.run(["xdg-open", str(root)], check=True, timeout=5, stdin=sp.DEVNULL,
+                   stdout=sp.DEVNULL, stderr=sp.DEVNULL, start_new_session=True)
+        except (OSError, sp.SubprocessError):
+            log("未能确认目录已打开，请使用下方路径。")
+    print(root, flush=True)
+
+
 def main():
     p = argparse.ArgumentParser(description="录音、截图与应用切换 → AI 任务目录。Ctrl+C 停止。")
     group = p.add_mutually_exclusive_group()
@@ -403,7 +421,13 @@ def main():
     p.add_argument("--retry",type=Path,help="补转工程中缺失的片段")
     p.add_argument("--shots",type=Path,default=Path.home()/"Pictures/Screenshots",help="截图目录")
     p.add_argument("--output",type=Path,default=Path.home()/"Documents/AI-Captures",help="工程父目录")
+    actions = ("copy", "print", "open")
+    p.add_argument("--on-finish", choices=actions,
+                   help="录完复制目录（默认）、只打印、复制并打开目录。可用 AI_CAPTURE_ON_FINISH 配置")
     args = p.parse_args()
+    action = args.on_finish or ("print" if args.retry else os.getenv("AI_CAPTURE_ON_FINISH", "copy"))
+    if action not in actions:
+        p.error("AI_CAPTURE_ON_FINISH 只支持 copy、print、open")
     if not 1<=args.interval<=600:
         p.error("分段秒数必须在 1 到 600 之间")
     if args.segment_legacy and not args.retry:
@@ -460,7 +484,7 @@ def main():
         extra = " --segment-legacy" if args.segment_legacy else ""
         log(f'{missing} 段未完成。补转命令：ai-capture --retry "{root}"{extra}')
     log(data["state"], "· 请先读 INDEX.md")
-    print(root,flush=True)
+    finish(root, action if args.retry or data["state"] == "录制结束" else "print")
     return int(bool(missing) or data["state"]!="录制结束")
 
 
